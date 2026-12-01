@@ -1,0 +1,79 @@
+--  Advent of Code 2026, day 1, the product of the three most common
+--  IDs on standard input, one ID a line, and then of the three least common.
+import core/cmp
+import core/io
+import core/map
+import core/mem
+import core/sort
+import core/text
+import core/vec
+import hosted/blocking
+import hosted/heap
+
+answers: type = struct
+    most: u64
+    least: u64
+end answers
+
+--- An ID and how often it occurs, ordered most frequent first and, among
+--- equal counts, the smaller ID first.
+tally: type = struct
+    id: u64
+    count: u32
+end tally
+
+before: (left: tally, right: tally) -> (yes: bool) =
+    yes = left.count > right.count
+          or (left.count == right.count and left.id < right.id)
+end before
+
+tally is cmp.ordered (less: before)
+
+solve: (host: blocking.host, memory: heap.heap)
+       -> (result: answers) ! ... =
+    seed := cmp.seed_from(0x616f632d32303236, 0x6461792d6f6e652e)
+    mut seen := map.new(key: u64, item: u32, seed: seed)
+    defer map.release(seen, memory)
+    mut buffer: [4096]u8 = zeroed
+    mut reader := io.lines_over(host, io.input(host), buffer)
+    loop do
+        item: io.line = try io.read_line(reader)
+        break when item.at_end
+        continue when lenof item.bytes == 0
+        id: u64 = try text.parse_u64(item.bytes)
+        slot: ptr mut u32 = map.at(seen, id) else (problem)
+            _ = problem
+            try map.insert(seen, memory, id, u32(1))
+            continue
+        end
+        slot.val = slot.val + 1
+    end loop
+    mut ranked := vec.new(item: tally)
+    defer vec.release(ranked, memory)
+    mut walk := map.entries()
+    while not map.at_end(seen, walk) do
+        pair := map.next_entry(seen, walk)
+        found: tally = (id: pair.key, count: pair.item)
+        try vec.push(ranked, memory, found)
+    end while
+    all: []mut tally = vec.used(ranked)
+    sort.sort(all)
+    fail text.invalid_number when lenof all < 3
+    last: usize = lenof all
+    result = (most: all[0].id * all[1].id * all[2].id,
+              least: all[last - 1].id * all[last - 2].id * all[last - 3].id)
+end solve
+
+public main: () -> (code: i32) =
+    host := blocking.new()
+    memory := heap.new()
+    code = 1
+    answer := solve(host, memory) else (problem)
+        _ = problem
+        io.write(host, io.err(host), "day01: bad input\n") else none
+        return
+    end
+    io.write_format(host, io.out(host), "{}\n{}\n",
+                    [any(addr answer.most), any(addr answer.least)]) else none
+    code = 0
+end main
