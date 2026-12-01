@@ -1,5 +1,17 @@
---  Advent of Code 2026, day 1, the product of the three most common
---  IDs on standard input, one ID a line, and then of the three least common.
+--  Advent of Code 2026, day 1: Dusty Shed.
+--
+--  The input is a list of container IDs, one a line.  Part one asks for
+--  the product of the three IDs that occur most often, part two for the
+--  product of the three that occur least often.
+--
+--  The program counts every ID in a hash map, copies the (ID, count)
+--  pairs into a list, and sorts the list by count.  The first three
+--  entries then answer part one and the last three part two.
+--
+--  It reads standard input and prints the two answers, one a line:
+--
+--      refine compile main.ldn -o day01
+--      ./day01 < input.txt
 import core/cmp
 import core/io
 import core/map
@@ -10,6 +22,8 @@ import core/vec
 import hosted/blocking
 import hosted/heap
 
+--- The two answers: the product of the three most common IDs and of the
+--- three least common.
 answers: type = struct
     most: u64
     least: u64
@@ -22,25 +36,53 @@ tally: type = struct
     count: u32
 end tally
 
+--- Whether `left` sorts before `right`: the higher count first.  The
+--- puzzle does not say what happens between equal counts; the smaller ID
+--- going first only makes the order the same on every run.
 before: (left: tally, right: tally) -> (yes: bool) =
     yes = left.count > right.count
           or (left.count == right.count and left.id < right.id)
 end before
 
+--  This is what lets `sort.sort` take a list of tallies: it sorts any type
+--  that conforms to `cmp.ordered`, and `before` is the evidence that
+--  `tally` does.
 tally is cmp.ordered (less: before)
 
+--- Read the IDs from standard input and work out both answers.
+---
+--- `host` is the capability to do input and output and `memory` the one
+--- to allocate; nothing here reaches either any other way.  The `! ...`
+--- leaves the set of failures to the compiler: whatever the `try` and
+--- `fail` lines below can raise, which is a failed read, running out of
+--- memory and a line that is not a number.
 solve: (host: blocking.host, memory: heap.heap)
        -> (result: answers) ! ... =
+    --  Every map takes a seed for its hash.  A fixed one is fine here,
+    --  since nobody chooses the input against the table, and it makes
+    --  every run take the same steps.
     seed := cmp.seed_from(0x616f632d32303236, 0x6461792d6f6e652e)
+
+    --  How often each ID has been seen so far.  There are no destructors,
+    --  so the `defer` gives the map's storage back on every way out of
+    --  the function, a failure included.
     mut seen := map.new(key: u64, item: u32, seed: seed)
     defer map.release(seen, memory)
+
+    --  The line reader works in this buffer on the stack, and a line it
+    --  returns is lent from it: `item.bytes` is good until the next read.
     mut buffer: [4096]u8 = zeroed
     mut reader := io.lines_over(host, io.input(host), buffer)
     loop do
         item: io.line = try io.read_line(reader)
         break when item.at_end
+        --  An empty line, such as one after the last ID, is no ID.
         continue when lenof item.bytes == 0
         id: u64 = try text.parse_u64(item.bytes)
+
+        --  `map.at` gives a pointer to the count of an ID already in the
+        --  map and fails for one that is not.  The `else` block handles
+        --  that failure right here: a new ID goes in with a count of 1.
         slot: ptr mut u32 = map.at(seen, id) else (problem)
             _ = problem
             try map.insert(seen, memory, id, u32(1))
@@ -48,31 +90,50 @@ solve: (host: blocking.host, memory: heap.heap)
         end
         slot.val = slot.val + 1
     end loop
+
+    --  A map has no order, so copy its entries into a list to sort them.
     mut ranked := vec.new(item: tally)
     defer vec.release(ranked, memory)
     mut walk := map.entries()
     while not map.at_end(seen, walk) do
         pair := map.next_entry(seen, walk)
+        --  The pair is bound to a name of type `tally` first because a
+        --  struct literal cannot be passed straight to a generic
+        --  parameter: nothing there says which struct it is.
         found: tally = (id: pair.key, count: pair.item)
         try vec.push(ranked, memory, found)
     end while
+
+    --  `vec.used` is the list's elements as a slice, sorted in place: most
+    --  common first, least common last.
     all: []mut tally = vec.used(ranked)
     sort.sort(all)
+
+    --  Both answers need three different IDs; an input with fewer is
+    --  reported as bad rather than indexed out of bounds.
     fail text.invalid_number when lenof all < 3
     last: usize = lenof all
     result = (most: all[0].id * all[1].id * all[2].id,
               least: all[last - 1].id * all[last - 2].id * all[last - 3].id)
 end solve
 
+--- Print the two answers and return 0, or say that the input was bad and
+--- return 1.
 public main: () -> (code: i32) =
+    --  The two capabilities the program runs on, made here once and
+    --  passed down as ordinary arguments.
     host := blocking.new()
     memory := heap.new()
+    --  `code` is the result; it stays 1 on every early return below.
     code = 1
     answer := solve(host, memory) else (problem)
         _ = problem
         io.write(host, io.err(host), "day01: bad input\n") else none
         return
     end
+    --  Each `{}` takes one of the values in the list, passed as
+    --  `any(addr value)`.  `else none` ignores a failed write: there is
+    --  nowhere left to report it.
     io.write_format(host, io.out(host), "{}\n{}\n",
                     [any(addr answer.most), any(addr answer.least)]) else none
     code = 0
