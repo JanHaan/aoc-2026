@@ -2,18 +2,28 @@
 --
 --  The input is a map, `#` for a tree and `.` for ground.  Part one asks
 --  how often four trees stand exactly on the four corners of a square
---  whose sides run along the grid.
+--  whose sides run along the grid.  Part two counts the squares that are
+--  turned at any angle as well.
 --
---  A square is settled by its top edge: two trees in one row, `side`
---  columns apart, make a square when the two places `side` rows below
---  them hold trees as well.  So the program takes every pair of trees in
---  every row and looks at those two places.
+--  A square is settled by one of its sides.  Take two trees, the second
+--  `down` rows below and `along` columns right of the first.  Turning
+--  that step a quarter turn gives `along` rows down and `down` columns
+--  left, and the square has its other two corners that far from the two
+--  trees.  So the program takes every pair of trees and looks at those
+--  two places.
+--
+--  Each square must be counted once, though it has four sides.  Going
+--  round a square, each side is the one before turned a quarter turn, so
+--  exactly one of the four goes right and not up: `along` above 0 and
+--  `down` at least 0.  Only pairs like that are taken.  A square of part
+--  one is one whose side of that kind is level, `down` being 0.
 --
 --      refine compile main.ldn -o day03
 --      ./day03 < input.txt
 import core/io
 import core/mem
 import core/text
+import core/vec
 import hosted/blocking
 import hosted/heap
 
@@ -28,46 +38,84 @@ read_all: (host: blocking.host, inout whole: text.builder)
     end loop
 end read_all
 
---- How many squares the map in `map` holds.  Every row is taken to be as
---- wide as the first.
-squares: (map: []u8) -> (count: u64) =
-    count = 0
-    --  The map stays as it was read, one row after another with a newline
-    --  between: the place in row `row` and column `column` is the byte at
-    --  `row * stride + column`.
-    width: usize = mem.find(map, u8('\n'))
-    return when width == 0
-    stride: usize = width + 1
-    --  Adding 1 counts a last row that has no newline after it.
-    rows: usize = (lenof map + 1) / stride
-    for row in usize(0)..<rows do
-        top: usize = row * stride
-        for left in usize(0)..<width do
-            continue when map[top + left] <> u8('#')
-            for right in left + 1..<width do
-                continue when map[top + right] <> u8('#')
-                side: usize = right - left
-                --  A wider pair reaches further down still, so once one
-                --  square leaves the map the rest of this row's pairs
-                --  from `left` do too.
-                break when row + side >= rows
-                bottom: usize = (row + side) * stride
-                if map[bottom + left] == u8('#')
-                   and map[bottom + right] == u8('#') then
-                    inc count
-                end if
-            end for
+--- The two answers: the squares whose sides run along the grid, and the
+--- squares at any angle, those among them.
+answers: type = struct
+    aligned: u64
+    all: u64
+end answers
+
+--- Where a tree stands.
+place: type = struct
+    row: usize
+    column: usize
+end place
+
+--- Count the squares among `trees`, which are in the order of reading:
+--- row by row, and left to right in a row.  `map` is the map as it was
+--- read, of `rows` rows, the place in row `row` and column `column` being
+--- the byte at `row * stride + column`.
+squares: (map: []u8, stride: usize, rows: usize, trees: []place)
+         -> (result: answers) =
+    result = (aligned: 0, all: 0)
+    for first in usize(0)..<lenof trees do
+        from_here: place = trees[first]
+        --  A later tree is never above this one, so `down` is at least 0
+        --  for every pair taken here.
+        for second in first + 1..<lenof trees do
+            to_there: place = trees[second]
+            --  The side must go right.
+            continue when to_there.column <= from_here.column
+            down: usize = to_there.row - from_here.row
+            along: usize = to_there.column - from_here.column
+            --  The other two corners are `along` rows further down and
+            --  `down` columns further left; skip a square that would
+            --  leave the map at the left or at the bottom.  Its right
+            --  and top are inside, since the two trees are.
+            continue when from_here.column < down
+            continue when to_there.row + along >= rows
+            third: usize = (from_here.row + along) * stride
+                           + from_here.column - down
+            fourth: usize = (to_there.row + along) * stride
+                            + to_there.column - down
+            if map[third] == u8('#') and map[fourth] == u8('#') then
+                inc result.all
+                if down == 0 then inc result.aligned end if
+            end if
         end for
     end for
 end squares
 
-solve: (host: blocking.host, memory: heap.heap) -> (count: u64) ! ... =
-    --  The whole map is kept in memory, because a square's lower corners
-    --  are many rows below its upper ones.
+solve: (host: blocking.host, memory: heap.heap) -> (result: answers) ! ... =
+    --  The whole map is kept in memory, because a square's corners can be
+    --  many rows apart.
     mut whole := text.growing(any(addr memory))
     defer text.release(whole)
     try read_all(host, whole)
-    count = squares(text.used(whole))
+    map: []u8 = text.used(whole)
+
+    --  The map stays as it was read, one row after another with a newline
+    --  between.  Every row is taken to be as wide as the first.
+    width: usize = mem.find(map, u8('\n'))
+    result = (aligned: 0, all: 0)
+    return when width == 0
+    stride: usize = width + 1
+    --  Adding 1 counts a last row that has no newline after it.
+    rows: usize = (lenof map + 1) / stride
+
+    --  Trees are few beside the places of the map, so they are listed
+    --  once and the pairs are taken from the list.
+    mut trees := vec.new(item: place)
+    defer vec.release(trees, memory)
+    for row in usize(0)..<rows do
+        for column in usize(0)..<width do
+            if map[row * stride + column] == u8('#') then
+                found: place = (row: row, column: column)
+                try vec.push(trees, memory, found)
+            end if
+        end for
+    end for
+    result = squares(map, stride, rows, vec.used(trees))
 end solve
 
 public main: () -> (code: i32) =
@@ -80,6 +128,7 @@ public main: () -> (code: i32) =
             else none
         return
     end
-    io.write_format(host, io.out(host), "{}\n", [any(addr answer)]) else none
+    io.write_format(host, io.out(host), "{}\n{}\n",
+                    [any(addr answer.aligned), any(addr answer.all)]) else none
     code = 0
 end main
