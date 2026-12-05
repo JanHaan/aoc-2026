@@ -4,7 +4,9 @@
 --  with `?` where the colour cannot be read.  A printer repeats a list of
 --  instructions, one colour each, until the barcode is long enough, and a
 --  `?` may come out as any colour.  Part one asks for the fewest
---  instructions for each barcode, added up.
+--  instructions for each barcode, added up.  Part two takes the whole
+--  input, its newlines removed, as one long barcode and asks for the
+--  fewest instructions for that.
 --
 --  A list of `period` instructions prints the same colour at every place
 --  that leaves the same remainder when divided by `period`.  So a period
@@ -12,10 +14,15 @@
 --  read are all one colour.  The program tries the periods from 1 upward
 --  and takes the first that works; the barcode's own length always does.
 --
+--  The long barcode of part two is put together from the lines as they
+--  are read, and then answered the same way.
+--
 --      refine compile main.ldn -o day04
 --      ./day04 < input.txt
 import core/io
+import core/text
 import hosted/blocking
+import hosted/heap
 
 --- Whether `period` instructions can print `barcode`.
 fits: (barcode: []u8, period: usize) -> (yes: bool) =
@@ -44,30 +51,49 @@ fewest: (barcode: []u8) -> (period: usize) =
     end while
 end fewest
 
---- Read the barcodes from standard input and add up their answers.
-solve: (host: blocking.host) -> (total: u64) ! ... =
-    total = 0
-    --  The line reader works in this buffer, so a barcode may be as long
-    --  as the buffer less its newline; a longer one fails the read.
+--- The two answers: the fewest instructions for every line added up, and
+--- the fewest for all the lines as one barcode.
+answers: type = struct
+    apart: u64
+    joined: u64
+end answers
+
+--- Read the barcodes from standard input and work out both answers.
+solve: (host: blocking.host, memory: heap.heap) -> (result: answers) ! ... =
+    mut apart: u64 = 0
+    --  Every line read so far, one after another with no newline between:
+    --  the barcode of part two.
+    mut joined := text.growing(any(addr memory))
+    defer text.release(joined)
+    --  The line reader works in this buffer, so a line may be as long as
+    --  the buffer less its newline; a longer one fails the read.
     mut buffer: [65536]u8 = zeroed
     mut reader := io.lines_over(host, io.input(host), buffer)
     loop do
         item: io.line = try io.read_line(reader)
         break when item.at_end
         continue when lenof item.bytes == 0
-        total += u64(fewest(item.bytes))
+        apart += u64(fewest(item.bytes))
+        try text.append(joined, item.bytes)
     end loop
+    result = (apart: apart, joined: 0)
+    --  An empty input has no barcode to print.
+    if text.length(joined) > 0 then
+        result.joined = u64(fewest(text.used(joined)))
+    end if
 end solve
 
 public main: () -> (code: i32) =
     host := blocking.new()
+    memory := heap.new()
     code = 1
-    answer := solve(host) else (problem)
+    answer := solve(host, memory) else (problem)
         _ = problem
         io.write(host, io.err(host), "day04: the input could not be read\n")
             else none
         return
     end
-    io.write_format(host, io.out(host), "{}\n", [any(addr answer)]) else none
+    io.write_format(host, io.out(host), "{}\n{}\n",
+                    [any(addr answer.apart), any(addr answer.joined)]) else none
     code = 0
 end main
