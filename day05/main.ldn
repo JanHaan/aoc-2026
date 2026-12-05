@@ -11,11 +11,18 @@
 --      [bksp]   remove the last digit
 --
 --  Part one asks for the sum of every different number that at most
---  three presses can reach.
+--  three presses can reach.  In part two the screen holds four digits, a
+--  press that would show more does nothing, and the sum is asked of every
+--  number that any count of presses can reach.
 --
---  The program tries every sequence of up to three presses, which is few
---  enough to do directly, collects every value it meets in a list, sorts
---  the list and adds each different value once.
+--  For part one the program tries every sequence of up to three presses,
+--  which is few enough to do directly, collects every value it meets in
+--  a list, sorts the list and adds each different value once.
+--
+--  For part two there are only the ten thousand values 0 to 9999, so it
+--  keeps a mark for each one reached and a list of the values whose
+--  buttons have not been pressed yet, and goes on until that list is
+--  empty.
 --
 --      refine compile main.ldn -o day05
 --      ./day05 < input.txt
@@ -206,7 +213,46 @@ press: (input: []u8, pressed: button, value: u64) -> (result: u64) ! ... =
     end if
 end press
 
-solve: (host: blocking.host, memory: heap.heap) -> (sum: u64) ! ... =
+--- The two answers: the sum of the numbers three presses reach, and of
+--- those any count of presses reaches on a screen of four digits.
+answers: type = struct
+    three: u64
+    any_count: u64
+end answers
+
+--- One more than the largest value a screen of four digits shows.
+screen_end: usize = 10000
+
+--- The sum of every value that any count of presses of `buttons` reaches
+--- from 0, a press that would show more than four digits doing nothing.
+unlimited: (memory: heap.heap, input: []u8, buttons: []button)
+           -> (sum: u64) ! ... =
+    --  Whether each value has been reached.
+    mut seen: [10000]bool = zeroed
+    --  The values reached whose buttons are still to be pressed.  Each
+    --  value is put here once, when it is first reached.
+    mut waiting := vec.new(item: u64)
+    defer vec.release(waiting, memory)
+    seen[0] = true
+    try vec.push(waiting, memory, u64(0))
+    while vec.length(waiting) > 0 do
+        value: u64 = try vec.pop(waiting)
+        for pressed in buttons do
+            next: u64 = try press(input, pressed, value)
+            --  A press that does nothing leaves `value`, which is seen.
+            continue when next >= u64(screen_end)
+            continue when seen[usize(next)]
+            seen[usize(next)] = true
+            try vec.push(waiting, memory, next)
+        end for
+    end while
+    sum = 0
+    for value in usize(0)..<screen_end do
+        if seen[value] then sum += u64(value) end if
+    end for
+end unlimited
+
+solve: (host: blocking.host, memory: heap.heap) -> (result: answers) ! ... =
     mut whole := text.growing(any(addr memory))
     defer text.release(whole)
     try read_all(host, whole)
@@ -252,12 +298,14 @@ solve: (host: blocking.host, memory: heap.heap) -> (sum: u64) ! ... =
     --  when it differs from the one before it.
     all: []mut u64 = vec.used(reached)
     sort.sort(all)
-    sum = 0
+    mut sum: u64 = 0
     for index in usize(0)..<lenof all do
         if index == 0 or all[index] <> all[index - 1] then
             sum += all[index]
         end if
     end for
+    result = (three: sum,
+              any_count: try unlimited(memory, input, vec.used(buttons)))
 end solve
 
 public main: () -> (code: i32) =
@@ -269,6 +317,8 @@ public main: () -> (code: i32) =
         io.write(host, io.err(host), "day05: bad input\n") else none
         return
     end
-    io.write_format(host, io.out(host), "{}\n", [any(addr answer)]) else none
+    io.write_format(host, io.out(host), "{}\n{}\n",
+                    [any(addr answer.three), any(addr answer.any_count)])
+        else none
     code = 0
 end main
