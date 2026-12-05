@@ -26,6 +26,7 @@
 --
 --      refine compile main.ldn -o day05
 --      ./day05 < input.txt
+import core/cmp
 import core/io
 import core/mem
 import core/sort
@@ -73,12 +74,7 @@ end read_all
 
 --- Whether `left` and `right` are the same bytes.
 same: (left: []u8, right: []u8) -> (yes: bool) =
-    yes = false
-    return when lenof left <> lenof right
-    for at in usize(0)..<lenof left do
-        return when left[at] <> right[at]
-    end for
-    yes = true
+    yes = cmp.compare(left, right) == cmp.equal
 end same
 
 --- The button written between the brackets, at `begins` up to `ends` of
@@ -120,59 +116,43 @@ piece_of: (input: []u8, where: piece) -> (bytes: []u8 from input) =
     bytes = input[where.start..<where.start + where.length]
 end piece_of
 
---- Write the decimal digits of `value` at the start of `digits` and say
---- how many there are; 0 is the one digit `0`.
-digits_of: (value: u64, digits: []mut u8) -> (count: usize) =
-    --  The digits come out last first, so they are written from the end
-    --  of a scratch array and then copied to the front.
-    mut scratch: [20]u8 = zeroed
-    mut at: usize = lenof scratch
-    mut rest: u64 = value
-    loop do
-        dec at
-        scratch[at] = u8('0') + u8(rest % 10)
-        rest = rest / 10
-        break when rest == 0
-    end loop
-    count = lenof scratch - at
-    for index in usize(0)..<count do
-        digits[index] = scratch[at + index]
-    end for
-end digits_of
+--- The number that `digits` spell, 0 for none at all.  Leading zeros, as
+--- when 101 becomes 000, are read as the number.
+number_of: (digits: []u8) -> (result: u64) ! ... =
+    result = 0
+    if lenof digits > 0 then
+        result = try text.parse_u64(digits)
+    end if
+end number_of
 
 --- `value` with every `old` among its digits replaced by `new`, reading
 --- from the left and going on after each replacement.
-replaced: (value: u64, old: []u8, new: []u8)
-          -> (result: u64) ! ... =
-    mut digits: [20]u8 = zeroed
-    count: usize = digits_of(value, digits)
-    --  Room for the worst case the buffer check below allows.
-    mut out: [64]u8 = zeroed
-    mut used: usize = 0
-    mut at: usize = 0
-    while at < count do
-        if lenof old > 0 and at + lenof old <= count
-           and same(digits[at..<at + lenof old], old) then
-            fail bad_button when used + lenof new > lenof out
-            for index in usize(0)..<lenof new do
-                out[used + index] = new[index]
-            end for
-            used += lenof new
-            at += lenof old
-        else
-            fail bad_button when used == lenof out
-            out[used] = digits[at]
-            inc used
-            inc at
-        end if
-    end while
-    --  Replacing with nothing can leave no digit at all, which is 0.
-    --  Leading zeros, as when 101 becomes 000, are read as the number.
-    result = 0
-    if used > 0 then
-        result = try text.parse_u64(out[0..<used])
-    end if
+replaced: (value: u64, old: []u8, new: []u8) -> (result: u64) ! ... =
+    --  The library replaces within text, so the value is written out as
+    --  its digits first.  Both pieces of text are built in buffers on the
+    --  stack; one that overflows reports `mem.out_of_memory`, which
+    --  could only be a number far too long for 64 bits anyway.
+    mut digit_room: [20]u8 = zeroed
+    mut digits := text.over(digit_room)
+    try text.append_u64(digits, value)
+    mut changed_room: [64]u8 = zeroed
+    mut changed := text.over(changed_room)
+    --  `from_bytes` checks that bytes are UTF-8 and lends them as text;
+    --  digits always are.
+    try text.append_replaced(changed, try text.from_bytes(text.used(digits)),
+                             try text.from_bytes(old),
+                             try text.from_bytes(new))
+    result = try number_of(text.used(changed))
 end replaced
+
+--- The digits of `value` written in octal, read as a decimal number.
+in_octal: (value: u64) -> (result: u64) ! ... =
+    --  `{:o}` is the octal form of a placeholder.
+    mut room: [24]u8 = zeroed
+    mut written := text.over(room)
+    try text.format(written, "{:o}", [any(addr value)])
+    result = try text.parse_u64(text.used(written))
+end in_octal
 
 --- What the screen shows after `pressed` is pushed while it shows `value`.
 press: (input: []u8, pressed: button, value: u64) -> (result: u64) ! ... =
@@ -198,16 +178,7 @@ press: (input: []u8, pressed: button, value: u64) -> (result: u64) ! ... =
     elsif pressed.kind == replace then
         result = try replaced(value, first, piece_of(input, pressed.second))
     elsif pressed.kind == octal then
-        --  Take the octal digits off from the right and put each back as
-        --  a decimal digit in the same place.
-        result = 0
-        mut rest: u64 = value
-        mut place: u64 = 1
-        while rest > 0 do
-            result = result + (rest % 8) * place
-            place = place * 10
-            rest = rest / 8
-        end while
+        result = try in_octal(value)
     else
         result = value / 10
     end if
