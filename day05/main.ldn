@@ -1,0 +1,274 @@
+--  Advent of Code 2026, day 5: Rhythmic Factory.
+--
+--  A microwave's screen shows 0, and the input lists its buttons, each in
+--  square brackets:
+--
+--      [A]      append the digits A (a screen showing 0 becomes A)
+--      [*A]     multiply by A
+--      [/A]     divide by A, rounding down
+--      [A->B]   replace every A among the digits with B
+--      [oct]    show the digits of the value written in octal
+--      [bksp]   remove the last digit
+--
+--  Part one asks for the sum of every different number that at most
+--  three presses can reach.
+--
+--  The program tries every sequence of up to three presses, which is few
+--  enough to do directly, collects every value it meets in a list, sorts
+--  the list and adds each different value once.
+--
+--      refine compile main.ldn -o day05
+--      ./day05 < input.txt
+import core/io
+import core/mem
+import core/sort
+import core/text
+import core/vec
+import hosted/blocking
+import hosted/heap
+
+--- What a button does.
+append: u8 = 0
+multiply: u8 = 1
+divide: u8 = 2
+replace: u8 = 3
+octal: u8 = 4
+backspace: u8 = 5
+
+--- A run of bytes of the input: where it starts and how long it is.
+piece: type = struct
+    start: usize
+    length: usize
+end piece
+
+--- One button.  Its numbers stay where they are in the input: `first` and
+--- `second` say where A and B are, and `second` is empty for a button
+--- that has no B.
+button: type = struct
+    kind: u8
+    first: piece
+    second: piece
+end button
+
+--- The input was no list of buttons, or a value outgrew 64 bits.
+bad_button: atom
+
+--- Append all of standard input to `whole`, a read at a time.
+read_all: (host: blocking.host, inout whole: text.builder)
+          -> none ! io.io_failed | mem.out_of_memory =
+    mut chunk: [4096]u8 = zeroed
+    loop do
+        got: usize = try io.read(host, io.input(host), chunk)
+        break when got == 0
+        try text.append(whole, chunk[0..<got])
+    end loop
+end read_all
+
+--- Whether `left` and `right` are the same bytes.
+same: (left: []u8, right: []u8) -> (yes: bool) =
+    yes = false
+    return when lenof left <> lenof right
+    for at in usize(0)..<lenof left do
+        return when left[at] <> right[at]
+    end for
+    yes = true
+end same
+
+--- The button written between the brackets, at `begins` up to `ends` of
+--- `input`.
+button_of: (input: []u8, begins: usize, ends: usize) -> (result: button) =
+    none_here: piece = (start: ends, length: 0)
+    label: []u8 = input[begins..<ends]
+    if same(label, "oct") then
+        result = (kind: octal, first: none_here, second: none_here)
+    elsif same(label, "bksp") then
+        result = (kind: backspace, first: none_here, second: none_here)
+    elsif lenof label > 0 and label[0] == u8('*') then
+        result = (kind: multiply,
+                  first: (start: begins + 1, length: ends - begins - 1),
+                  second: none_here)
+    elsif lenof label > 0 and label[0] == u8('/') then
+        result = (kind: divide,
+                  first: (start: begins + 1, length: ends - begins - 1),
+                  second: none_here)
+    else
+        --  With an arrow it replaces, and A ends where the arrow starts;
+        --  without one the whole label is the digits ends append.
+        arrow: usize = mem.find(label, u8('-'))
+        if arrow < lenof label then
+            result = (kind: replace,
+                      first: (start: begins, length: arrow),
+                      second: (start: begins + arrow + 2,
+                               length: lenof label - arrow - 2))
+        else
+            result = (kind: append,
+                      first: (start: begins, length: lenof label),
+                      second: none_here)
+        end if
+    end if
+end button_of
+
+--- The bytes of `input` that `where` names.
+piece_of: (input: []u8, where: piece) -> (bytes: []u8 from input) =
+    bytes = input[where.start..<where.start + where.length]
+end piece_of
+
+--- Write the decimal digits of `value` at the start of `digits` and say
+--- how many there are; 0 is the one digit `0`.
+digits_of: (value: u64, digits: []mut u8) -> (count: usize) =
+    --  The digits come out last first, so they are written from the end
+    --  of a scratch array and then copied to the front.
+    mut scratch: [20]u8 = zeroed
+    mut at: usize = lenof scratch
+    mut rest: u64 = value
+    loop do
+        dec at
+        scratch[at] = u8('0') + u8(rest % 10)
+        rest = rest / 10
+        break when rest == 0
+    end loop
+    count = lenof scratch - at
+    for index in usize(0)..<count do
+        digits[index] = scratch[at + index]
+    end for
+end digits_of
+
+--- `value` with every `old` among its digits replaced by `new`, reading
+--- from the left and going on after each replacement.
+replaced: (value: u64, old: []u8, new: []u8)
+          -> (result: u64) ! ... =
+    mut digits: [20]u8 = zeroed
+    count: usize = digits_of(value, digits)
+    --  Room for the worst case the buffer check below allows.
+    mut out: [64]u8 = zeroed
+    mut used: usize = 0
+    mut at: usize = 0
+    while at < count do
+        if lenof old > 0 and at + lenof old <= count
+           and same(digits[at..<at + lenof old], old) then
+            fail bad_button when used + lenof new > lenof out
+            for index in usize(0)..<lenof new do
+                out[used + index] = new[index]
+            end for
+            used += lenof new
+            at += lenof old
+        else
+            fail bad_button when used == lenof out
+            out[used] = digits[at]
+            inc used
+            inc at
+        end if
+    end while
+    --  Replacing with nothing can leave no digit at all, which is 0.
+    --  Leading zeros, as when 101 becomes 000, are read as the number.
+    result = 0
+    if used > 0 then
+        result = try text.parse_u64(out[0..<used])
+    end if
+end replaced
+
+--- What the screen shows after `pressed` is pushed while it shows `value`.
+press: (input: []u8, pressed: button, value: u64) -> (result: u64) ! ... =
+    first: []u8 = piece_of(input, pressed.first)
+    if pressed.kind == append then
+        number: u64 = try text.parse_u64(first)
+        result = number
+        if value <> 0 then
+            --  Shift the value left by as many digits as are appended.
+            result = value
+            for index in usize(0)..<lenof first do
+                _ = index
+                result = result * 10
+            end for
+            result = result + number
+        end if
+    elsif pressed.kind == multiply then
+        result = value * (try text.parse_u64(first))
+    elsif pressed.kind == divide then
+        by: u64 = try text.parse_u64(first)
+        fail bad_button when by == 0
+        result = value / by
+    elsif pressed.kind == replace then
+        result = try replaced(value, first, piece_of(input, pressed.second))
+    elsif pressed.kind == octal then
+        --  Take the octal digits off from the right and put each back as
+        --  a decimal digit in the same place.
+        result = 0
+        mut rest: u64 = value
+        mut place: u64 = 1
+        while rest > 0 do
+            result = result + (rest % 8) * place
+            place = place * 10
+            rest = rest / 8
+        end while
+    else
+        result = value / 10
+    end if
+end press
+
+solve: (host: blocking.host, memory: heap.heap) -> (sum: u64) ! ... =
+    mut whole := text.growing(any(addr memory))
+    defer text.release(whole)
+    try read_all(host, whole)
+    input: []u8 = text.used(whole)
+
+    --  The buttons: whatever stands between a `[` and the next `]`.
+    mut buttons := vec.new(item: button)
+    defer vec.release(buttons, memory)
+    mut at: usize = 0
+    while at < lenof input do
+        if input[at] == u8('[') then
+            close: usize = at + mem.find(input[at..<lenof input], u8(']'))
+            fail bad_button when close == lenof input
+            found: button = button_of(input, at + 1, close)
+            try vec.push(buttons, memory, found)
+            at = close
+        end if
+        inc at
+    end while
+
+    --  Every value met, a value once for each way of reaching it.  It
+    --  starts with the 0 of no press, and each round presses every button
+    --  on every value the round before added.
+    mut reached := vec.new(item: u64)
+    defer vec.release(reached, memory)
+    try vec.push(reached, memory, u64(0))
+    mut round_start: usize = 0
+    for round in usize(0)..<3 do
+        _ = round
+        round_end: usize = vec.length(reached)
+        for index in round_start..<round_end do
+            value: u64 = try vec.get(reached, index)
+            for which in usize(0)..<vec.length(buttons) do
+                pressed: button = try vec.get(buttons, which)
+                next: u64 = try press(input, pressed, value)
+                try vec.push(reached, memory, next)
+            end for
+        end for
+        round_start = round_end
+    end for
+
+    --  Sorted, equal values lie next to each other, so a value counts
+    --  when it differs from the one before it.
+    all: []mut u64 = vec.used(reached)
+    sort.sort(all)
+    sum = 0
+    for index in usize(0)..<lenof all do
+        if index == 0 or all[index] <> all[index - 1] then
+            sum += all[index]
+        end if
+    end for
+end solve
+
+public main: () -> (code: i32) =
+    host := blocking.new()
+    memory := heap.new()
+    code = 1
+    answer := solve(host, memory) else (problem)
+        _ = problem
+        io.write(host, io.err(host), "day05: bad input\n") else none
+        return
+    end
+    io.write_format(host, io.out(host), "{}\n", [any(addr answer)]) else none
+    code = 0
+end main

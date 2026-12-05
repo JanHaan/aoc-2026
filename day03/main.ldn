@@ -1,0 +1,85 @@
+--  Advent of Code 2026, day 3: Foggy Forest.
+--
+--  The input is a map, `#` for a tree and `.` for ground.  Part one asks
+--  how often four trees stand exactly on the four corners of a square
+--  whose sides run along the grid.
+--
+--  A square is settled by its top edge: two trees in one row, `side`
+--  columns apart, make a square when the two places `side` rows below
+--  them hold trees as well.  So the program takes every pair of trees in
+--  every row and looks at those two places.
+--
+--      refine compile main.ldn -o day03
+--      ./day03 < input.txt
+import core/io
+import core/mem
+import core/text
+import hosted/blocking
+import hosted/heap
+
+--- Append all of standard input to `whole`, a read at a time.
+read_all: (host: blocking.host, inout whole: text.builder)
+          -> none ! io.io_failed | mem.out_of_memory =
+    mut chunk: [65536]u8 = zeroed
+    loop do
+        got: usize = try io.read(host, io.input(host), chunk)
+        break when got == 0
+        try text.append(whole, chunk[0..<got])
+    end loop
+end read_all
+
+--- How many squares the map in `map` holds.  Every row is taken to be as
+--- wide as the first.
+squares: (map: []u8) -> (count: u64) =
+    count = 0
+    --  The map stays as it was read, one row after another with a newline
+    --  between: the place in row `row` and column `column` is the byte at
+    --  `row * stride + column`.
+    width: usize = mem.find(map, u8('\n'))
+    return when width == 0
+    stride: usize = width + 1
+    --  Adding 1 counts a last row that has no newline after it.
+    rows: usize = (lenof map + 1) / stride
+    for row in usize(0)..<rows do
+        top: usize = row * stride
+        for left in usize(0)..<width do
+            continue when map[top + left] <> u8('#')
+            for right in left + 1..<width do
+                continue when map[top + right] <> u8('#')
+                side: usize = right - left
+                --  A wider pair reaches further down still, so once one
+                --  square leaves the map the rest of this row's pairs
+                --  from `left` do too.
+                break when row + side >= rows
+                bottom: usize = (row + side) * stride
+                if map[bottom + left] == u8('#')
+                   and map[bottom + right] == u8('#') then
+                    inc count
+                end if
+            end for
+        end for
+    end for
+end squares
+
+solve: (host: blocking.host, memory: heap.heap) -> (count: u64) ! ... =
+    --  The whole map is kept in memory, because a square's lower corners
+    --  are many rows below its upper ones.
+    mut whole := text.growing(any(addr memory))
+    defer text.release(whole)
+    try read_all(host, whole)
+    count = squares(text.used(whole))
+end solve
+
+public main: () -> (code: i32) =
+    host := blocking.new()
+    memory := heap.new()
+    code = 1
+    answer := solve(host, memory) else (problem)
+        _ = problem
+        io.write(host, io.err(host), "day03: the input could not be read\n")
+            else none
+        return
+    end
+    io.write_format(host, io.out(host), "{}\n", [any(addr answer)]) else none
+    code = 0
+end main

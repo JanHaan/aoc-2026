@@ -1,0 +1,73 @@
+--  Advent of Code 2026, day 4: Perilous Pier.
+--
+--  Each line of the input is a barcode: a row of colours, r o y g b v,
+--  with `?` where the colour cannot be read.  A printer repeats a list of
+--  instructions, one colour each, until the barcode is long enough, and a
+--  `?` may come out as any colour.  Part one asks for the fewest
+--  instructions for each barcode, added up.
+--
+--  A list of `period` instructions prints the same colour at every place
+--  that leaves the same remainder when divided by `period`.  So a period
+--  works when, in each of those groups of places, the colours that can be
+--  read are all one colour.  The program tries the periods from 1 upward
+--  and takes the first that works; the barcode's own length always does.
+--
+--      refine compile main.ldn -o day04
+--      ./day04 < input.txt
+import core/io
+import hosted/blocking
+
+--- Whether `period` instructions can print `barcode`.
+fits: (barcode: []u8, period: usize) -> (yes: bool) =
+    yes = false
+    for first in usize(0)..<period do
+        --  The colour this group of places has to be, once one of them
+        --  can be read; `?` until then.
+        mut colour: u8 = u8('?')
+        mut at: usize = first
+        while at < lenof barcode do
+            if barcode[at] <> u8('?') then
+                return when colour <> u8('?') and colour <> barcode[at]
+                colour = barcode[at]
+            end if
+            at += period
+        end while
+    end for
+    yes = true
+end fits
+
+--- The fewest instructions that print `barcode`.
+fewest: (barcode: []u8) -> (period: usize) =
+    period = 1
+    while not fits(barcode, period) do
+        inc period
+    end while
+end fewest
+
+--- Read the barcodes from standard input and add up their answers.
+solve: (host: blocking.host) -> (total: u64) ! ... =
+    total = 0
+    --  The line reader works in this buffer, so a barcode may be as long
+    --  as the buffer less its newline; a longer one fails the read.
+    mut buffer: [65536]u8 = zeroed
+    mut reader := io.lines_over(host, io.input(host), buffer)
+    loop do
+        item: io.line = try io.read_line(reader)
+        break when item.at_end
+        continue when lenof item.bytes == 0
+        total += u64(fewest(item.bytes))
+    end loop
+end solve
+
+public main: () -> (code: i32) =
+    host := blocking.new()
+    code = 1
+    answer := solve(host) else (problem)
+        _ = problem
+        io.write(host, io.err(host), "day04: the input could not be read\n")
+            else none
+        return
+    end
+    io.write_format(host, io.out(host), "{}\n", [any(addr answer)]) else none
+    code = 0
+end main
