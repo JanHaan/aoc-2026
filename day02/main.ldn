@@ -3,12 +3,17 @@
 --  Waypoints repeat in six colours, r o y g b v, and a robot starts on a
 --  red one.  The input is its program, one colour a step: at each step it
 --  goes forward to the next waypoint of that colour.  Part one asks how
---  far it travels in all.
+--  far it travels in all.  Part two asks how far it travels when the
+--  program's colours are put in another order: at every step the robot
+--  gets, of the colours still left, the one that takes it furthest.
 --
 --  Only the robot's colour matters, as a number from 0 (red) to 5
 --  (violet).  From colour `at` the next waypoint of colour `to` is
 --  (to - at) mod 6 steps ahead, except that the same colour is a whole
 --  round of 6 away, not 0.
+--
+--  Part two needs only how often each colour occurs in the program, so
+--  both parts are answered from one reading of the input.
 --
 --      refine compile main.ldn -o day02
 --      ./day02 < input.txt
@@ -27,13 +32,54 @@ colour_of: (letter: u8) -> (index: usize) =
     end while
 end colour_of
 
---- Read the program from standard input and add up its distances.
-solve: (host: blocking.host) -> (distance: u64) ! io.io_failed =
+--- The two answers: how far the program takes the robot as it is, and
+--- how far when it is rearranged.
+answers: type = struct
+    given: u64
+    rearranged: u64
+end answers
+
+--- How far the robot goes from colour `at` to the next waypoint of
+--- colour `to`: 1 to 6.
+step: (at: usize, to: usize) -> (distance: u64) =
+    --  Adding 5 and then 1 turns the 0 of a same-colour step into 6 and
+    --  leaves the other distances as they are.
+    distance = u64((to + 6 - at + 5) % 6 + 1)
+end step
+
+--- How far a program with `left[c]` instructions of each colour `c` takes
+--- the robot when every step is the furthest one still to be had.
+furthest: (counts: [6]u64) -> (distance: u64) =
     distance = 0
+    mut left: [6]u64 = counts
+    mut at: usize = 0
+    loop do
+        --  The colours in order of distance from `at`, furthest first:
+        --  `at` itself is 6 away, the colour before it 5, and so on.  The
+        --  first of them that is left is the step to take.
+        mut back: usize = 0
+        while back < 6 and left[(at + 6 - back) % 6] == 0 do
+            inc back
+        end while
+        --  No colour is left: the program is used up.
+        break when back == 6
+        to: usize = (at + 6 - back) % 6
+        dec left[to]
+        distance += step(at, to)
+        at = to
+    end loop
+end furthest
+
+--- Read the program from standard input and work out both answers.
+solve: (host: blocking.host) -> (result: answers) ! io.io_failed =
+    mut given: u64 = 0
+    --  How often each colour occurs in the program, for part two.
+    mut counts: [6]u64 = zeroed
     --  The colour the robot stands on; it starts on red.
     mut at: usize = 0
     --  The program is read a buffer at a time, since nothing but the
-    --  current colour is carried from one step to the next.
+    --  current colour and the counts is carried from one step to the
+    --  next.
     mut buffer: [4096]u8 = zeroed
     loop do
         got: usize = try io.read(host, io.input(host), buffer)
@@ -41,12 +87,12 @@ solve: (host: blocking.host) -> (distance: u64) ! io.io_failed =
         for letter in buffer[0..<got] do
             to: usize = colour_of(letter)
             continue when to == lenof colours
-            --  Adding 5 and then 1 turns the 0 of a same-colour step
-            --  into 6 and leaves the other distances as they are.
-            distance += u64((to + 6 - at + 5) % 6 + 1)
+            given += step(at, to)
+            inc counts[to]
             at = to
         end for
     end loop
+    result = (given: given, rearranged: furthest(counts))
 end solve
 
 public main: () -> (code: i32) =
@@ -58,6 +104,8 @@ public main: () -> (code: i32) =
             else none
         return
     end
-    io.write_format(host, io.out(host), "{}\n", [any(addr answer)]) else none
+    io.write_format(host, io.out(host), "{}\n{}\n",
+                    [any(addr answer.given), any(addr answer.rearranged)])
+        else none
     code = 0
 end main
